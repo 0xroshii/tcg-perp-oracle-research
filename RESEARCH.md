@@ -1,143 +1,183 @@
 # Oracle Risk & Market Structure Research: Perpetual Futures on Trading Cards
 
+> Modeled numbers come from [`model/oracle_attack_sim.py`](model/oracle_attack_sim.py) at its defaults: a hypothetical $100,000 vault, an assumed OI cap of 80% of TVL ($80,000), 10x leverage, 6 bps taker fee per side, and 8% maintenance margin. Neither case-study site settled trades at snapshot time.
+
 ## 1. Why Collectible Perpetuals Are an Oracle-First Problem
 
-Perpetual futures on major crypto assets (`BTC`, `ETH`, `SOL`) rely on deep, continuous, 24/7 spot and futures venues with sub-second price discovery. Even with billions of dollars in spot liquidity, oracle-priced DeFi protocols have historically suffered tens of millions in losses when low-liquidity or thinly traded tokens were listed on oracle-dependent vaults (e.g., Mango Markets / MNGO, GMX / AVAX zero-price-impact exploits, and various long-tail perp markets).
+Perpetual futures on major crypto assets (`BTC`, `ETH`, `SOL`) rely on deep, continuous spot and futures venues. Even with liquid crypto assets, derivatives venues have lost money when someone could move, or trade around, a reference price:
 
-Physical trading cards (such as Pokemon TCG chase cards) sit at the extreme far end of the illiquidity spectrum:
+| Incident | What happened | Relevance to card perps |
+| --- | --- | --- |
+| **Mango Markets** (Oct 2022, over $110M) | The CFTC alleged that a trader used two accounts to build large, offsetting `MNGO-PERP` positions, then bought MNGO on the three exchanges feeding the oracle and withdrew assets against the inflated position value. Mango was a cross-margin lending and trading venue, **not** a passive LP vault. ([CFTC 8647-23](https://www.cftc.gov/PressRoom/PressReleases/8647-23)) | Pumping a thin spot market can inflate leveraged perp gains |
+| **GMX v1 / AVAX** (Sep 2022, about $565K) | A trader used zero-price-impact execution on GMX while moving AVAX on reference exchanges. AVAX was a comparatively **liquid** asset. ([Cointelegraph](https://cointelegraph.com/news/decentralized-exchange-gmx-suffers-565k-price-manipulation-exploit)) | The closest precedent for a zero-impact LP vault. Cards are far less liquid than AVAX |
+| **Hyperliquid / JELLY** (Mar 2025, about $12M–$13.5M peak unrealized loss) | A trader's large short in a thinly traded token passed to the HLP vault through liquidation while the token's spot price was pushed up. Validators delisted the market and settled it at a chosen price. ([Halborn](https://www.halborn.com/blog/post/explained-the-hyperliquid-hack-march-2025), [CoinDesk](https://www.coindesk.com/markets/2025/03/26/hyperliquid-delists-jellyjelly-after-vault-squeezed-in-usd13m-tussle)) | Hyperliquid is an **order-book** venue. Order books reduce thin-spot manipulation risk but do not remove it |
 
-- **No continuous order book:** Physical cards sell in discrete transactions across fragmented venues (TCGplayer, eBay, PWCC/Fanatics Collect, Goldin, Heritage, Alt, local card shops, private Discord deals).
-- **Low print frequency:** A `$500–$2,500` chase card in a specific grade may record only **0 to 10 verified sales per day** — sometimes fewer than 5 per week.
-- **Non-fungible condition & grade:** Two copies of the same card ID can differ in value by 5x–100x depending on condition (Damaged / HP / MP / LP / NM), grading company (PSA / BGS / CGC), grade (7 / 8 / 9 / 10 / Black Label), and print variant (1st Edition / Shadowless / Unlimited / Holo / Non-Holo).
-- **High physical friction:** Shipping, authentication, grading turnaround (weeks to months), and 10%–15% marketplace fees prevent fast spot-vs-perp arbitrage from keeping prices aligned.
+GMX v2 responded to this class of risk with price impact and two-step execution: a user submits a request, and a keeper later executes it with signed prices ([gmx-synthetics](https://github.com/gmx-io/gmx-synthetics)).
 
-When a protocol tries to bolt a **10x leveraged, GMX-style shared USDC LP vault** onto an off-chain card price feed, the oracle stops being a passive reference price and becomes a **direct ATM against liquidity providers**.
+Physical trading cards are at the illiquid extreme:
+
+- **No continuous order book:** Cards sell in discrete transactions across TCGplayer, eBay, auction houses, local shops, and private deals.
+- **Few sales:** As an illustrative range, an expensive card in one specific grade may record 0 to 10 verified sales per day.
+- **Not fungible:** Copies of the same card ID differ by condition, grading company, grade, and printing. As an illustrative range, prices can differ by roughly 3x to 100x.
+- **Physical friction:** Shipping, authentication, grading delays, and marketplace fees slow the arbitrage that would normally keep a perp near spot.
+
+When a protocol puts 10x leverage and a passive USDC vault on top of an off-chain card feed, weaknesses in that feed become direct risks to liquidity providers.
 
 ---
 
-## 2. Structural Failure of LP-Vault Perps on Illiquid RWAs
+## 2. Structural Weakness of LP-Vault Perps on Illiquid Assets
 
-In a **Central Limit Order Book (CLOB)** perpetual exchange:
-- Market makers quote bids and asks based on real-time risk, widen spreads during uncertainty, and pull quotes if an external spot venue spikes or an API goes dark.
-- The oracle primarily anchors funding rates and liquidation bands, not instant zero-slippage execution.
+On a **central limit order book (CLOB)**:
+- Market makers set their own quotes. They can widen spreads or withdraw when a spot venue spikes or an API fails.
+- The oracle mainly anchors funding, margin, and liquidation rather than guaranteeing execution at its price.
+- Backstop vaults and liquidation engines can still inherit bad positions, as JELLY showed.
 
-In a **shared LP-vault (GMX/GLP-style)** perpetual exchange:
-- Liquidity providers deposit USDC into a passive pool that takes the opposite side of every trade **at the oracle price** (often with zero or near-zero price impact and a small flat fee such as `6 bps`).
-- The LP pool **cannot widen spreads, cannot inspect live eBay/TCGplayer listings, and cannot step out of the way** when its oracle lags reality.
+In a **zero-impact, GLP / GMX v1-style shared vault**:
+- LPs deposit USDC into a pool that takes the other side of every trade **at the oracle price**, for a small flat fee such as `6 bps`.
+- The pool cannot widen its spread, check live listings, or decline a trade when its oracle lags.
 
-Every weakness in the oracle therefore translates **1-for-1 into direct adverse selection against LPs** (or unfair liquidations against traders).
+Not every LP vault works this way. Price impact, dynamic spreads, delayed execution, and OI caps all reduce the exposure. Both case-study sites also advertise a "utilisation borrow fee" for LPs, which this simplified model omits. Borrow fees raise the cost of holding a position, but matter less for a trade held only until the next oracle update.
 
 ---
 
 ## 3. Five Oracle Attack & Failure Classes
 
-### Attack Class 1: Stale-Oracle Latency Arbitrage (Free Front-Running)
-**Mechanism:**
-Suppose the perp vault executes opens/closes at an oracle price derived from daily TCGplayer summaries, hourly auction scrapes, or CDN-cached API responses (`s-maxage=600`, `stale-while-revalidate=3600`).
+### Attack Class 1: Stale-Oracle Latency Arbitrage
 
-1. An attacker monitors live TCGplayer listings, eBay sold comps, or auction hammer prices directly.
-2. A major buyout, influencer pump, or reprint announcement moves real clearing prices by `+10%` to `+25%` **before** the oracle updates.
-3. The attacker opens a `10x` long against the LP vault at the stale oracle price, paying only `0.06%` (`6 bps`) open + `0.06%` close = `0.12%` round-trip fees.
-4. When the delayed oracle publishes the new price, the attacker closes for a nearly deterministic `+98.8%` to `+248.8%` return on collateral — paid directly out of LP USDC.
+**Mechanism:** Suppose a vault opens and closes positions at an oracle price that updates daily or hourly, or that passes through a CDN cache.
 
-**Key property:** The attacker takes almost zero directional risk because the future oracle print is already publicly observable on spot venues before the keeper pushes it on-chain.
+1. A trader watches live listings, completed sales, or auction results directly.
+2. Real clearing prices move by 10% to 25% before the oracle updates.
+3. The trader opens a 10x position at the old price, paying a 0.12% round-trip fee.
+4. If the oracle then publishes the full move, the trader closes for **+98.8%** (10% move) to **+248.8%** (25% move) on collateral, paid by LPs. At the $80,000 OI cap, that costs the vault **7.9%** to **19.9%** of TVL.
+
+**This is low-risk when update timing and direction are predictable, not risk-free.** The update may come late, be smaller than expected, or not arrive. OI caps limit size, the exit may be blocked or delayed, and two-step execution can remove the advantage. A fully frozen feed, like the one in the case study, offers no predictable catch-up.
+
+**The smoothing trade-off:** TWAP/EMA smoothing and per-update step clamps make manipulation harder, but they also make the published price lag further and more predictably. If a vault uses the smoothed price for **execution**, smoothing makes this attack **worse**. Use the smoothed index for mark, liquidation, and funding. Execute against an order book, or against a dynamic spread with price impact.
 
 ---
 
-### Attack Class 2: Thin-Spot Manipulation & Wash-Trading
-**Mechanism:**
-For an oracle-priced perp with open interest cap `OI`, the attacker's gross profit from moving the index by a fraction `delta` is approximately:
+### Attack Class 2: Thin-Spot Manipulation
+
+**Mechanism:** An attacker opens a long, buys enough spot copies to raise the index, then closes the long at the higher price. With starting price `P`, `k` copies bought, index move `delta`, resale haircut `h`, and one-way fee `f`:
 
 ```text
-Gross Perp Profit = OI * delta
+Perp profit after fees = OI * (delta - 2f)
+Sweep premium          = k * P * delta / 2      (asks climb linearly from P to P * (1 + delta))
+Resale loss            = k * P * h              (cards resold at the original price, less the haircut)
+Net manipulation cost  = sweep premium + resale loss
+
+Profitable when:  OI * (delta - 2f)  >  k * P * (delta / 2 + h)
+Subject to:       OI <= vault TVL * max OI %
 ```
 
-Meanwhile, the cost to move a thin card index on TCGplayer or eBay is bounded by the cost of buying (or wash-trading) `k` listings at price `P`, multiplied by the attacker's net resale loss / marketplace fee haircut `h` (typically `13%–30%` on physical resale, or `~13%` platform fees on wash trades):
+**Worked example.** The key input is an **illustrative assumption, not a measurement: 5 copies move the index 15%.** We have no data on how many sales it takes to move this card's TCGplayer market price.
 
-```text
-Spot Manipulation Cost = k * P * h
-```
+- 5 copies at `P = $954.65` have a base value of $4,773.25. Buying into the rising price adds a $357.99 premium, for a spot outlay of **$5,131.24**.
+- With a 25% resale haircut ($1,193.31), the net manipulation cost is **$1,551.31**.
+- Break-even OI is **$10,425.45**, or $1,042.54 of margin at 10x.
 
-The attack is strictly profitable whenever:
+| Perp OI | Net profit | Capital deployed (spot + margin) | ROI on manipulation cost | ROI on total capital |
+| ---: | ---: | ---: | ---: | ---: |
+| $5,000 | -$807.31 | $5,631.24 | -52.0% | -14.3% |
+| $10,000 | -$63.31 | $6,131.24 | -4.1% | -1.0% |
+| $25,000 | $2,168.69 | $7,631.24 | 139.8% | 28.4% |
+| $50,000 | $5,888.69 | $10,131.24 | 379.6% | 58.1% |
+| **$80,000 (vault OI cap)** | **$10,352.69** | **$13,131.24** | **667.4%** | **78.8%** |
 
-```text
-OI * delta - 2 * f * OI  >  k * P * h
-```
+ROI on manipulation cost looks dramatic because the attacker expects to recover most of the spot outlay. ROI on total capital is the better measure of what the attack requires. The OI cap bounds the profit, and a tighter per-card cap would bound it further.
 
-Where `f` is the one-way perp taker fee (e.g., `0.0006`).
-
-**Concrete example (modeled in `model/oracle_attack_sim.py`):**
-- Card price `P = $954.65` (Base Set Charizard raw).
-- Sweeping `k = 5` copies (`$4,773.25` capital) with a `25%` resale/fee haircut costs only **`$1,193.31`** net.
-- If that sweep moves the daily/thin market index by `+15%`, an attacker only needs **`$8,019.57` in perp notional (`$801.96` collateral at `10x` leverage)** to break even.
-- At **`$100,000` perp OI**, the attacker nets **`$13,686.69`** in pure profit from a `$1,193.31` spot outlay — **1,146.9% ROI on manipulation cost** — drained straight from LPs.
-
-Because TCGplayer market prices rely on recent completed sales without deep orderbook volume, even a small number of coordinated transactions can dominate the daily calculation.
+TCGplayer describes its Market Price as based on [recent completed sales on its platform](https://help.tcgplayer.com/hc/en-us/articles/213588017). When a card has few recent sales, each one could carry significant weight, but the exact calculation is not public.
 
 ---
 
 ### Attack Class 3: Grade, Condition & Edition Fragmentation
-**Mechanism:**
-A card identifier like `base1-4` or `neo1-18` does **not** uniquely identify a fungible price.
 
-Live inspection of `api.pokemontcg.io` on December 26, 2026 UTC surfaced two stark examples under single card IDs:
-- `neo1-18` (Neo Genesis Typhlosion): `1stEditionHolofoil.market = $699.99` vs. `unlimitedHolofoil.market = $161.15` (**4.34x spread**).
-- `base5-4` (Team Rocket Dark Charizard): `1stEditionHolofoil.market = $62.35` vs. `unlimitedHolofoil.market = $385.44` (**6.18x inverted spread**, where a stale/bad 1st Edition outlier is priced 84% *below* unlimited — and `/api/prices` blindly surfaces `$62.35`).
+**Mechanism:** A card ID such as `neo1-18` does not identify one fungible asset. On December 26, 2026 UTC, `api.pokemontcg.io` returned two edition prices for 9 of the 24 cards listed by the case-study sites:
 
-Similarly, raw TCGplayer market prices mix ungraded conditions (Near Mint, Lightly Played, Moderately Played, Heavily Played, Damaged) rather than tracking a specific graded slab (`PSA 10`, `PSA 9`). At `10x` leverage with `8%` maintenance margin, an adverse move of just **`9.2%`** wipes out a trader's collateral. An edition-bucket flip or condition-mix jump of `30%–86%` causes **instant, unhedgeable liquidations** and bad debt for the vault.
+- **Typhlosion (`neo1-18`):** 1st Edition $699.99, Unlimited $161.15 (**4.34x**).
+- **Dark Charizard (`base5-4`):** 1st Edition $62.35, Unlimited $385.44 (**6.18x**, inverted). The 1st Edition figure is 83.8% below Unlimited, which suggests a bad or outdated data point. `/api/prices` still served it.
+
+`/api/prices` served the `1stEditionHolofoil` price for all nine. The [case study](case-study/pokemarkets-pokeperps.md#edition-buckets) has the full table. The feed also gives one market price per printing with no condition field, so a consumer cannot tell which condition a price represents.
+
+**Liquidation at 10x with 8% maintenance margin:**
+
+| Convention | Formula | Adverse move to liquidation | Collateral lost by then |
+| --- | --- | ---: | ---: |
+| **Standard: margin on notional** | `1/lev - mmr` | **2.0%** before fees (1.88% after round-trip fees) | 20% |
+| Alternative: case-study order panel | `(1/lev) * (1 - mmr)` | 9.2% | 92% |
+
+Under either convention, every bucket gap above would liquidate the losing side at once.
+
+**What happens to the vault.** There are two separate effects:
+
+- **The losing side** can lose at most its collateral. Any loss beyond that is profit the pool cannot collect. When the pool is the counterparty, that shortfall is not cash it pays out.
+- **The winning side** is owed the full move. This is the solvency risk.
+
+| Hypothetical jump | Winning side | Owed, as % of notional | One-sided OI that exhausts a $100,000 vault |
+| --- | --- | ---: | ---: |
+| Typhlosion, Unlimited to 1st Edition | Longs | **334.4%** | $29,907 |
+| Typhlosion, 1st Edition to Unlimited | Shorts | 77.0% | $129,907 (above the $80,000 cap) |
+| Dark Charizard, Unlimited to 1st Edition | Shorts | 83.8% | $119,298 (above the $80,000 cap) |
+| Dark Charizard, 1st Edition to Unlimited | Longs | **518.2%** | $19,298 |
+
+An 80% OI cap does not protect the vault from upward jumps this large. Payout caps or auto-deleveraging could, but they would leave winning traders partly unpaid.
+
+**What was and was not observed:** The price gaps between buckets are real upstream data. We did **not** observe the feed switch buckets during a session. Differences between the sites' hardcoded seeds and live quotes, such as Dark Charizard's $444 seed against $62.35 live (-86.0%), are frontend artifacts and not evidence of a jump.
 
 ---
 
-### Attack Class 4: Upstream Reliability, Freezing & Silent Degradation
-**Mechanism:**
-Production DeFi oracles enforce strict freshness bounds (`max_staleness_seconds`), multi-publisher medianization, and circuit breakers that pause trading when feeds drop.
+### Attack Class 4: Upstream Failures, Freezing & Caching
 
-Relying on a free third-party web API (such as `pokemontcg.io`) introduces three catastrophic failure modes:
-1. **Silent freeze:** During our December 25–26, 2026 UTC audit, `api.pokemontcg.io` returned `tcgplayer.updatedAt: "2026/10/15"` (**72 days stale** as of Dec 26 UTC) across `base1-4`, `neo1-18`, and `base5-4` with HTTP `200 OK` and no error flag.
-2. **Intermittent 500/502s & dropped symbols:** Direct queries to `api.pokemontcg.io` repeatedly returned HTTP `500`/`502` errors and empty timeouts (e.g., `swsh7-215` HTTP `500`, `base3-5` & `sv3pt5-199` HTTP `502`), causing `pokemarkets.org/api/prices` to silently omit 3 of 24 listed markets.
-3. **CDN stale caching:** Serving oracle data behind `Cache-Control: public, s-maxage=600, stale-while-revalidate=3600` can serve responses up to **60 minutes old** on top of upstream staleness.
+Production oracles usually enforce freshness limits, combine several publishers, and pause trading when data stops. A single free web API provides none of that by default. We observed three problems:
 
-If a smart contract keeper naively forwards whatever `/api/prices` returns without strict timestamp checks, quorum rules, and staleness circuit breakers, traders can trade against frozen prices indefinitely or get liquidated on single-source garbage ticks.
+1. **Silent freeze:** With retries, all 24 of 24 cards returned HTTP 200 with `tcgplayer.updatedAt: "2026/10/15"`. That date was 72 days old on December 26, 2026 UTC, and nothing in the response flagged it.
+2. **Intermittent errors and missing quotes:** Direct upstream requests sometimes returned HTTP 500 or 502 and then succeeded on retry. Separately, `pokemarkets.org/api/prices` returned between 18 and 21 of 24 quotes, with a changing set of missing cards. Upstream errors are a plausible cause, but we did not prove a one-to-one link.
+3. **CDN caching on both sites:** `pokemarkets.org` sends `s-maxage=600, stale-while-revalidate=3600`, which allows a cached response up to **70 minutes** old (600s + 3,600s) on top of upstream staleness. `pokeperps.org` sends `max-age=0, must-revalidate`, yet its responses were also served from Vercel's cache.
 
----
-
-### Attack Class 5: Synthetic UI Telemetry Masking Dead or Stale Oracles
-**Mechanism:**
-Even before an on-chain vault exists, client-side simulation code can create a dangerous illusion of real market activity:
-- Historical candles and `400K–1.2M` volume bars synthesized via `Math.random()`.
-- Intraday price ticks generated via a local Box-Muller Gaussian walk around a static daily (or 71-day-old) anchor.
-- Funding rates and `LONG % / SHORT %` open-interest bars computed algebraically from the fake random-walk price change rather than real positions.
-- A misleading startup jump ("god candle") when a stale hardcoded seed price (`baseSpot`) mean-reverts to a higher cached API price on the rightmost candle.
-
-This misleads users into believing a market has organic order flow, real liquidity, and active price discovery when actual volume and open interest are zero.
+A keeper that forwarded these prices without checking timestamps could let positions trade or be liquidated against old data.
 
 ---
 
-## 4. What a Survivable Collectible Perp Architecture Requires
+### Attack Class 5: Synthetic UI Data
 
-Building a real, non-exploitable perpetual market for trading cards is difficult, not impossible — but it requires abandoning the 10x GMX-clone model:
+Client-side simulation can make a market look active before it exists. The case-study sites generate these in the browser:
 
-| Dimension | Vulnerable LP-Vault Clone | Survivable Architecture |
+- Historical candles and volume bars, using `Math.random()`.
+- Price ticks, using a random walk that drifts toward the last API quote.
+- Funding rates and long/short percentages, calculated from the simulated price change rather than from positions.
+- A startup jump, when a hardcoded seed price drifts toward a different API price inside the newest candle.
+
+A label such as "candles modeled from spot" helps, but it does not tell users that volume, funding, and positioning are also simulated.
+
+---
+
+## 4. What a More Survivable Collectible Perp Would Need
+
+| Dimension | Vulnerable design | More robust design |
 | --- | --- | --- |
-| **Execution venue** | Passive LP vault executing at oracle price | **Central Limit Order Book (CLOB)** or RFQ where active market makers price real-time risk and widen spreads on news |
-| **Asset specification** | Ambiguous raw card ID (`base1-4`) | **Strict fungible spec** (e.g., `PSA 10 Base Set Unlimited Charizard #4` or a multi-card liquid index basket like `WOTC-HOLOS-PSA10`) |
-| **Index construction** | Single ungraded API (`pokemontcg.io`) | **Multi-venue signed comps** (eBay completed API, PWCC/Fanatics, Goldin, Alt, CardLadder) with volume weighting, wash-trade filtering, IQR/MAD outlier rejection, and **multi-day TWAP / EMA smoothing** |
-| **Freshness & circuit breakers** | HTTP 200 accepted blindly; no staleness check | Strict on-chain `max_staleness`, per-tick max-deviation clamp (`max_step_bps`), minimum comp count per window, and automatic reduce-only mode on feed failure |
-| **Leverage & OI caps** | `10x` leverage, uncapped or vault-bounded OI | **Low leverage (`1x–3x`)**, strict per-card OI caps dynamically tied to trailing 30-day verified spot sales volume (`OI_max <= c * SpotVol_30d`) |
-| **Funding & settlement** | Instant mark-to-oracle closes | Mark price anchored by orderbook midpoint clamped to index band; funding transfers risk between longs and shorts without draining a passive house pool |
-| **Transparency** | Opaque backend proxy, empty `programId` | Verified open-source on-chain program, auditable oracle publisher keys (Pyth/Switchboard/custom attested feeds), verifiable historical comp logs |
+| **Execution** | Passive vault filling at the oracle price with zero impact | An **order book** or RFQ with active market makers, or a vault with price impact, dynamic spreads, and delayed execution. None of these fully removes thin-spot risk |
+| **Asset specification** | Card ID only (`base1-4`) | One exact asset, such as `PSA 10 Base Set Unlimited Charizard #4`, or a basket of liquid cards |
+| **Index construction** | One ungraded API | **Architectural target:** signed sales data from several venues, weighted by volume, with wash-trade and outlier filtering |
+| **Smoothing** | Smoothed or lagging index used as the execution price | Smoothed index used for mark, liquidation, and funding only. Execution priced separately (see Attack Class 1) |
+| **Freshness** | HTTP 200 accepted as valid | On-chain maximum age, a deviation limit, a minimum number of sales, and automatic reduce-only mode |
+| **Leverage and OI** | 10x with a vault-wide cap only | Low leverage (1x–3x) and per-card OI caps tied to verified spot volume |
+| **Transparency** | Empty `programId`, unexplained backend | Deployed and verified program, known oracle publishers, and public price history |
 
-> **Index baskets vs. single cards:** A basket index (e.g., top 20 liquid PSA 10 grails or sealed booster box index) dramatically increases daily verified print count and raises manipulation cost by an order of magnitude compared to single-card perps.
+**Data access is a real obstacle.** eBay's Finding API, including `findCompletedItems`, was [scheduled for decommissioning in February 2025](https://community.ebay.com/t5/Traditional-APIs-Search/Alert-Finding-API-and-Shopping-API-to-be-decommissioned-in-2025/m-p/34517184), and its replacement for sold-item data, Marketplace Insights, is restricted to approved partners. Signed multi-venue sales data is therefore a design goal, not something a team can plug in today.
+
+**Baskets vs. single cards:** An index of many liquid cards has more sales behind it and should cost more to manipulate than a single card. How much more depends on its construction.
 
 ---
 
 ## 5. User & LP Due-Diligence Checklist
 
-Before connecting a wallet or depositing USDC into any collectible/RWA perp platform, check these six items:
+Before connecting a wallet or depositing USDC into a collectible perp platform:
 
-1. **Is the contract deployed and verified?** Inspect the actual program ID / contract address on a block explorer (Solscan, Solana Explorer, Etherscan). Verify non-zero TVL and real open positions on-chain — never trust UI numbers alone.
-2. **Where does the on-chain oracle get its price?** Check the on-chain oracle account/publisher. If a protocol cannot point to an on-chain feed with verifiable timestamps and multi-source methodology, assume the price is centrally controlled or stale.
-3. **Check the exact grade & edition spec.** Does the contract settle to raw ungraded cards, PSA 9, PSA 10, 1st Edition, or Unlimited? If it is unspecified, you do not know what asset you are trading.
-4. **Open browser DevTools (`Network` tab).** Check whether chart candles, volume, and funding come from an actual WebSocket/indexer or are generated client-side in JS.
-5. **Compare perp OI against real-world spot depth.** If a single card has `$500k` in perp OI on an LP vault but only `$10k/day` in real spot sales, LPs are sitting ducks for a spot-sweep exploit.
-6. **Never treat LP APY as free yield.** On an oracle-lagging LP vault, LPs are short an underpriced option to every arbitrageur with a scraper.
+1. **Is the program deployed and verified?** Find the program ID on a block explorer. Check TVL and open positions on-chain rather than in the UI.
+2. **Where does the on-chain price come from?** Look for an oracle account with visible timestamps and publishers. If there isn't one, assume the price is centrally controlled or stale.
+3. **Which exact asset is it?** Check grade, condition, and edition. If they are not specified, you do not know what you are trading.
+4. **How is liquidation calculated?** Compare the order form with the contract. At 10x, the two formulas in Attack Class 3 differ by more than four times.
+5. **Is the chart real?** Use the browser's Network tab to see whether candles, volume, and funding come from a server or are generated on the page.
+6. **How does OI compare with real sales?** If OI is large relative to daily spot sales, manipulation may be profitable.
+7. **What are LPs being paid for?** In a vault with a lagging oracle, LP yield is partly compensation for losing to better-informed traders.
